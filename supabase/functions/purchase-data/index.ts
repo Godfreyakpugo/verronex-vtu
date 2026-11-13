@@ -1,4 +1,14 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  getGladtidingsFailureReason,
+  getGladtidingsInsufficientFundsReason,
+  getGladtidingsStatus,
+  hasGladtidingsExplicitError,
+  isDefinitiveGladtidingsHttpFailure,
+  isGladtidingsFailure,
+  isGladtidingsSuccess,
+  normalizeGladtidingsBaseUrl,
+} from "../_shared/gladtidingsResponse.ts";
 import { getPinCandidate, isPinFailureCode } from "../_shared/transactionPin.ts";
 
 const corsHeaders = {
@@ -12,96 +22,6 @@ function normalizeNigerianPhone(raw: unknown): string | null {
   const normalized = digits.startsWith("234") ? "0" + digits.slice(3) : digits;
   return /^0[7-9]\d{9}$/.test(normalized) ? normalized : null;
 }
-
-function getProviderStatus(provider: unknown): string | null {
-  if (!provider || typeof provider !== "object" || Array.isArray(provider)) {
-    return null;
-  }
-
-  const body = provider as Record<string, unknown>;
-  const data = body.data;
-  const result = body.result;
-  const candidates = [
-    body.Status,
-    body.status,
-    data && typeof data === "object" && !Array.isArray(data)
-      ? (data as Record<string, unknown>).Status ??
-          (data as Record<string, unknown>).status
-      : null,
-    result && typeof result === "object" && !Array.isArray(result)
-      ? (result as Record<string, unknown>).Status ??
-          (result as Record<string, unknown>).status
-      : null,
-  ];
-
-  const status = candidates.find(
-    (candidate): candidate is string =>
-      typeof candidate === "string" && candidate.trim().length > 0,
-  );
-
-  return status?.trim().toLowerCase().replace(/[\s_-]+/g, " ") ?? null;
-}
-
-function collectProviderText(value: unknown, depth = 0): string[] {
-  if (depth > 5 || value == null) return [];
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) {
-    return value.flatMap((item) => collectProviderText(item, depth + 1));
-  }
-  if (typeof value === "object") {
-    return Object.values(value as Record<string, unknown>).flatMap((item) =>
-      collectProviderText(item, depth + 1),
-    );
-  }
-  return [];
-}
-
-function getInsufficientFundsReason(
-  provider: unknown,
-  rawBody: string,
-): string | null {
-  const texts = [...collectProviderText(provider), rawBody];
-  const insufficientFundsPattern =
-    /(?:insufficient|not enough)\b.{0,50}\b(?:funds?|balance|credit)|\b(?:funds?|balance|credit)\b.{0,50}\b(?:insufficient|not enough)/i;
-
-  return (
-    texts.find((text) => insufficientFundsPattern.test(text))?.trim().slice(0, 500) ??
-    null
-  );
-}
-
-function getProviderFailureReason(provider: unknown): string {
-  if (!provider || typeof provider !== "object" || Array.isArray(provider)) {
-    return "Provider failed";
-  }
-
-  const body = provider as Record<string, unknown>;
-  for (const key of ["api_response", "message", "error", "detail"]) {
-    if (typeof body[key] === "string" && body[key].trim()) {
-      return body[key].trim().slice(0, 500);
-    }
-  }
-
-  return "Provider failed";
-}
-
-const DEFINITIVE_FAILURE_STATUSES = new Set([
-  "failed",
-  "fail",
-  "failure",
-  "error",
-  "rejected",
-  "declined",
-  "unsuccessful",
-  "not successful",
-]);
-
-const NONFINAL_PROVIDER_STATUSES = new Set([
-  "pending",
-  "processing",
-  "in progress",
-  "queued",
-]);
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -182,6 +102,19 @@ Deno.serve(async (req) => {
       );
     }
 
+    const gladtidingsToken = Deno.env.get("GLADTIDINGS_API_TOKEN")?.trim();
+    const gladtidingsBaseUrl = normalizeGladtidingsBaseUrl(
+      Deno.env.get("GLADTIDINGS_BASE_URL"),
+    );
+
+    if (!gladtidingsToken || !gladtidingsBaseUrl) {
+      console.error("[4] Gladtidings configuration is missing");
+      return Response.json(
+        { error: "Data service is temporarily unavailable. No wallet debit was made." },
+        { status: 503, headers: corsHeaders },
+      );
+    }
+
     console.log("[3] Request body validated");
 
     const reference =
@@ -205,6 +138,7 @@ Deno.serve(async (req) => {
         p_plan_id: planId,
         p_reference: reference,
         p_candidate_verifier: candidateVerifier,
+        p_phone: normalizedPhone,
       },
     );
 
@@ -256,40 +190,10 @@ Deno.serve(async (req) => {
 
     console.log("[6] Sending request to Gladtidings");
 
-    console.log(
-      "[6.1] GLADTIDINGS_API_TOKEN:",
-      Deno.env.get("GLADTIDINGS_API_TOKEN")
-        ? `exists, length=${Deno.env.get("GLADTIDINGS_API_TOKEN").length}`
-        : "MISSING"
-    );
-
-    const gladtidingsToken = Deno.env.get("GLADTIDINGS_API_TOKEN");
-
     const gladtidingsHeaders = {
       Authorization: `Token ${gladtidingsToken}`,
       "Content-Type": "application/json",
     };
-
-    console.log(
-      "[6.2] Authorization header diagnostic:",
-      gladtidingsToken
-        ? `constructed as "Token <redacted>", length=${gladtidingsToken.length}`
-        : "MISSING TOKEN"
-    );
-
-    console.log(
-      "[6.3] Request headers diagnostic:",
-      JSON.stringify({
-        authorization_present: Boolean(gladtidingsHeaders.Authorization),
-        authorization_prefix: gladtidingsHeaders.Authorization
-          ? gladtidingsHeaders.Authorization.split(" ")[0]
-          : null,
-        authorization_value_length: gladtidingsHeaders.Authorization
-          ? gladtidingsHeaders.Authorization.length
-          : 0,
-        content_type: gladtidingsHeaders["Content-Type"],
-      })
-    );
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 32000);
@@ -299,7 +203,7 @@ Deno.serve(async (req) => {
 
     try {
       response = await fetch(
-        `${Deno.env.get("GLADTIDINGS_BASE_URL")}/api/data/`,
+        `${gladtidingsBaseUrl}/api/data/`,
         {
           method: "POST",
           headers: gladtidingsHeaders,
@@ -358,9 +262,21 @@ Deno.serve(async (req) => {
     }
 
     // ── Definitive success ────────────────────────────────────────────────
-    const providerStatus = getProviderStatus(provider);
+    const providerStatus = getGladtidingsStatus(provider);
+    const insufficientFundsReason = getGladtidingsInsufficientFundsReason(
+      provider,
+      rawBody,
+    );
 
-    if (response?.ok && providerStatus === "successful") {
+    console.log("[9.1] Gladtidings response summary:", {
+      httpStatus: response?.status ?? null,
+      providerStatus,
+      explicitError: hasGladtidingsExplicitError(provider),
+      parsedJson: provider !== null,
+      timedOut: fetchError?.name === "AbortError",
+    });
+
+    if (response?.ok && isGladtidingsSuccess(providerStatus)) {
       console.log("[10] Completing transaction via complete_data_purchase_server");
 
       // Server-only RPC: the caller is trusted because the provider has just
@@ -417,19 +333,17 @@ Deno.serve(async (req) => {
     }
 
     // ── Definitive provider rejection ─────────────────────────────────────
-    // Refund only an explicit provider rejection. Insufficient-funds errors
+    // Refund definitive provider/API rejections. Insufficient-funds errors
     // are recognized in response text too, since some error responses omit
     // the `Status` field used by successful purchase responses.
-    const insufficientFundsReason = getInsufficientFundsReason(
-      provider,
-      rawBody,
-    );
+    const definitiveHttpFailure = response
+      ? isDefinitiveGladtidingsHttpFailure(response.status)
+      : false;
     const providerRejected =
-      !NONFINAL_PROVIDER_STATUSES.has(providerStatus ?? "") &&
-      providerStatus !== "successful" &&
-      (DEFINITIVE_FAILURE_STATUSES.has(providerStatus ?? "") ||
-        insufficientFundsReason !== null ||
-        response?.status === 402);
+      definitiveHttpFailure ||
+      isGladtidingsFailure(providerStatus) ||
+      insufficientFundsReason !== null ||
+      (providerStatus === null && hasGladtidingsExplicitError(provider));
 
     if (providerRejected) {
       console.log("[11] Calling refund_purchase");
@@ -439,7 +353,8 @@ Deno.serve(async (req) => {
         {
           p_reference: reference,
           p_reason:
-            insufficientFundsReason || getProviderFailureReason(provider),
+            insufficientFundsReason ||
+            getGladtidingsFailureReason(provider, response?.status ?? null),
         },
       );
 
@@ -472,8 +387,7 @@ Deno.serve(async (req) => {
           refunded: true,
           error:
             insufficientFundsReason ||
-            getProviderFailureReason(provider) ||
-            "Purchase failed",
+            getGladtidingsFailureReason(provider, response?.status ?? null),
         },
         { headers: corsHeaders },
       );

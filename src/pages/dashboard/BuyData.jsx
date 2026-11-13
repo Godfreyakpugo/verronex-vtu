@@ -18,8 +18,13 @@ import { getTransactionPinStatus } from "../../lib/transactionPin";
 import GlassCard from "../../components/ui/GlassCard";
 import TransactionConfirmModal from "../../components/ui/TransactionConfirmModal";
 import Toast from "../../components/ui/Toast";
+import PurchaseErrorModal from "../../components/ui/PurchaseErrorModal";
 import PurchaseSuccessModal from "../../components/ui/PurchaseSuccessModal";
 import SEO from "../../components/seo/SEO";
+import {
+  isPurchaseNetworkError,
+  PURCHASE_NETWORK_FAILURE_MESSAGE,
+} from "../../lib/purchaseErrors";
 import {
   isValidNigerianPhone,
   normalizeNigerianPhone,
@@ -143,19 +148,33 @@ function PendingModal({ pending, onClose }) {
   );
 }
 
-async function extractFunctionErrorMessage(error) {
+async function extractFunctionErrorDetails(error) {
   // supabase-js v2: FunctionsHttpError carries the real message in
   // error.context (a Response) when the edge function returns non-2xx.
   if (error?.context && typeof error.context.json === "function") {
     try {
       const body = await error.context.json();
-      if (body?.error) return body.error;
-      if (body?.message) return body.message;
+      return {
+        message:
+          body?.error ||
+          body?.message ||
+          error?.message ||
+          "Something went wrong. Please try again.",
+        reference:
+          body?.reference ||
+          body?.transactionReference ||
+          body?.transaction_ref ||
+          body?.transaction?.reference ||
+          null,
+      };
     } catch {
       // context wasn't JSON (or already consumed) — fall through
     }
   }
-  return error?.message || "Something went wrong. Please try again.";
+  return {
+    message: error?.message || "Something went wrong. Please try again.",
+    reference: null,
+  };
 }
 
 function extractProviderReference(provider) {
@@ -239,6 +258,7 @@ export default function BuyData() {
   const purchaseInFlightRef = useRef(false);
 
   const [toast, setToast] = useState(null);
+  const [purchaseFailure, setPurchaseFailure] = useState(null);
   const [successReceipt, setSuccessReceipt] = useState(null);
   const [pending, setPending] = useState(null);
 
@@ -437,6 +457,8 @@ export default function BuyData() {
     if (purchaseInFlightRef.current) return;
 
     let keepConfirmOpen = false;
+    let purchaseRequestError = null;
+    let purchaseReference = null;
     purchaseInFlightRef.current = true;
     setPurchasing(true);
     setToast(null);
@@ -453,9 +475,13 @@ export default function BuyData() {
           transactionPin: enteredPin,
         },
       });
+      purchaseReference =
+        data?.reference || data?.transaction?.reference || null;
 
       if (error) {
-        const message = await extractFunctionErrorMessage(error);
+        purchaseRequestError = error;
+        const { message, reference } = await extractFunctionErrorDetails(error);
+        purchaseReference = reference || purchaseReference;
         throw new Error(message);
       }
 
@@ -532,16 +558,23 @@ export default function BuyData() {
       refreshWallet();
     } catch (err) {
       setConfirmOpen(false);
+      const rawError = purchaseRequestError || err;
+      console.error("[BuyData] purchase request failed:", rawError);
       // The wallet may already have been debited before the failure —
       // HTTP-level errors include the edge function's 500 raised after
       // start_data_purchase ran. Always re-read the balance so the UI cannot
       // keep showing a pre-debit figure. Refresh only: no auto-retry, no
       // auto-refund from the client.
       refreshWallet();
-      setToast({
-        type: "error",
-        title: "Purchase Failed",
-        message: err.message || "Purchase failed. Please try again.",
+      const isNetworkFailure = isPurchaseNetworkError(rawError);
+      setPurchaseFailure({
+        title: isNetworkFailure
+          ? "Couldn’t reach the purchase service"
+          : "Purchase could not be completed",
+        message: isNetworkFailure
+          ? PURCHASE_NETWORK_FAILURE_MESSAGE
+          : err.message || "Purchase failed. Please check Transactions.",
+        reference: purchaseReference || err?.reference || null,
       });
     } finally {
       purchaseInFlightRef.current = false;
@@ -567,6 +600,11 @@ export default function BuyData() {
         title={toast?.title}
         message={toast?.message}
         onDismiss={() => setToast(null)}
+      />
+
+      <PurchaseErrorModal
+        failure={purchaseFailure}
+        onDismiss={() => setPurchaseFailure(null)}
       />
 
       <GlassCard className="p-4 space-y-1">

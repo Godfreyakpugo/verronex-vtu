@@ -237,7 +237,8 @@ create or replace function public.start_data_purchase_with_pin(
   p_user_id uuid,
   p_plan_id uuid,
   p_reference text,
-  p_candidate_verifier text
+  p_candidate_verifier text,
+  p_phone text
 )
 returns table (
   ok boolean,
@@ -264,6 +265,9 @@ declare
   v_pin record;
 begin
   if p_user_id is null then raise exception 'Not authorized.'; end if;
+  if p_phone is null or p_phone !~ '^0[7-9][0-9]{9}$' then
+    raise exception 'Invalid phone number.';
+  end if;
 
   select * into v_pin
     from public.transaction_pin_check(p_user_id, p_candidate_verifier);
@@ -302,6 +306,7 @@ begin
       'provider', 'gladtidings',
       'plan_name', (select dp.plan_name from public.data_plans as dp where dp.id = p_plan_id),
       'plan_network', v_network,
+      'mobile_number', p_phone,
       'plan_amount', v_price,
       'cost_price', v_cost_price,
       'network_id', v_network_id,
@@ -439,7 +444,7 @@ revoke all on function public.transaction_pin_set(uuid, text, text, text, boolea
   from public, anon, authenticated;
 revoke all on function public.transaction_pin_set_reminder(uuid, text)
   from public, anon, authenticated;
-revoke all on function public.start_data_purchase_with_pin(uuid, uuid, text, text)
+revoke all on function public.start_data_purchase_with_pin(uuid, uuid, text, text, text)
   from public, anon, authenticated;
 revoke all on function public.start_airtime_purchase_with_pin(uuid, text, numeric, text, text, text)
   from public, anon, authenticated;
@@ -448,7 +453,7 @@ grant execute on function public.transaction_pin_set(uuid, text, text, text, boo
   to service_role;
 grant execute on function public.transaction_pin_set_reminder(uuid, text)
   to service_role;
-grant execute on function public.start_data_purchase_with_pin(uuid, uuid, text, text)
+grant execute on function public.start_data_purchase_with_pin(uuid, uuid, text, text, text)
   to service_role;
 grant execute on function public.start_airtime_purchase_with_pin(uuid, text, numeric, text, text, text)
   to service_role;

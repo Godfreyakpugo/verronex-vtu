@@ -169,7 +169,14 @@ export function buildTransactionView(tx) {
 
   if (category === "airtime_purchase") {
     network = m.network || null;
-    phone = m.phone_number || null;
+    phone =
+      m.phone_number ||
+      m.mobile_number ||
+      m.recipient_phone ||
+      m.recipientPhone ||
+      m.phoneNumber ||
+      m.phone ||
+      null;
     faceValue = m.face_value ?? null;
     providerRef =
       m.provider_transaction_id ??
@@ -186,7 +193,14 @@ export function buildTransactionView(tx) {
   } else if (category === "data") {
     network = m.plan_network || null;
     plan = m.plan_name || null;
-    phone = m.mobile_number || null;
+    phone =
+      m.mobile_number ||
+      m.phone_number ||
+      m.recipient_phone ||
+      m.recipientPhone ||
+      m.phoneNumber ||
+      m.phone ||
+      null;
     providerRef = m.ident || m.id || null;
     providerResponse = m.api_response || m.Status || null;
     title = network ? `${network} Data` : "Data";

@@ -13,8 +13,13 @@ import { getTransactionPinStatus } from "../../lib/transactionPin";
 import GlassCard from "../../components/ui/GlassCard";
 import TransactionConfirmModal from "../../components/ui/TransactionConfirmModal";
 import Toast from "../../components/ui/Toast";
+import PurchaseErrorModal from "../../components/ui/PurchaseErrorModal";
 import PurchaseSuccessModal from "../../components/ui/PurchaseSuccessModal";
 import SEO from "../../components/seo/SEO";
+import {
+  isPurchaseNetworkError,
+  PURCHASE_NETWORK_FAILURE_MESSAGE,
+} from "../../lib/purchaseErrors";
 import {
   isValidNigerianPhone,
   normalizeNigerianPhone,
@@ -37,19 +42,33 @@ function formatNaira(amount) {
   return `₦${value.toLocaleString("en-NG")}`;
 }
 
-async function extractFunctionErrorMessage(error) {
+async function extractFunctionErrorDetails(error) {
   // supabase-js v2: FunctionsHttpError carries the real message in
   // error.context (a Response) when the edge function returns non-2xx.
   if (error?.context && typeof error.context.json === "function") {
     try {
       const body = await error.context.json();
-      if (body?.error) return body.error;
-      if (body?.message) return body.message;
+      return {
+        message:
+          body?.error ||
+          body?.message ||
+          error?.message ||
+          "Something went wrong. Please try again.",
+        reference:
+          body?.reference ||
+          body?.transactionReference ||
+          body?.transaction_ref ||
+          body?.transaction?.reference ||
+          null,
+      };
     } catch {
       // context wasn't JSON (or already consumed) — fall through
     }
   }
-  return error?.message || "Something went wrong. Please try again.";
+  return {
+    message: error?.message || "Something went wrong. Please try again.",
+    reference: null,
+  };
 }
 
 // Reads the active per-network user discounts. Returns the parsed map, or null
@@ -146,6 +165,7 @@ export default function BuyAirtime() {
   const purchaseInFlightRef = useRef(false);
 
   const [toast, setToast] = useState(null);
+  const [purchaseFailure, setPurchaseFailure] = useState(null);
   const [pending, setPending] = useState(null);
   const [successReceipt, setSuccessReceipt] = useState(null);
 
@@ -350,6 +370,8 @@ export default function BuyAirtime() {
     if (!settingsReady || walletUnavailable) return;
 
     let keepConfirmOpen = false;
+    let purchaseRequestError = null;
+    let purchaseReference = null;
     purchaseInFlightRef.current = true;
     setPurchasing(true);
     setToast(null);
@@ -370,9 +392,14 @@ export default function BuyAirtime() {
           },
         },
       );
+      purchaseReference =
+        data?.reference || data?.transaction?.reference || null;
 
       if (error) {
-        throw new Error(await extractFunctionErrorMessage(error));
+        purchaseRequestError = error;
+        const { message, reference } = await extractFunctionErrorDetails(error);
+        purchaseReference = reference || purchaseReference;
+        throw new Error(message);
       }
       if (data?.error) {
         if (data.pinError) {
@@ -424,15 +451,20 @@ export default function BuyAirtime() {
       setAmount("");
     } catch (err) {
       setConfirmOpen(false);
+      const rawError = purchaseRequestError || err;
+      console.error("[BuyAirtime] purchase request failed:", rawError);
       // The wallet may already have been debited before the failure, so always
       // re-read it. Refresh only: no auto-retry, no auto-refund.
       refreshWallet();
-      setToast({
-        type: "error",
-        title: "Purchase Failed",
-        message:
-          err.message ||
-          "We could not complete the airtime purchase. Check your transactions — an unconfirmed purchase is refunded automatically.",
+      const isNetworkFailure = isPurchaseNetworkError(rawError);
+      setPurchaseFailure({
+        title: isNetworkFailure
+          ? "Couldn’t reach the purchase service"
+          : "Purchase could not be completed",
+        message: isNetworkFailure
+          ? PURCHASE_NETWORK_FAILURE_MESSAGE
+          : err.message || "Purchase failed. Please check Transactions.",
+        reference: purchaseReference || err?.reference || null,
       });
     } finally {
       purchaseInFlightRef.current = false;
@@ -495,6 +527,11 @@ export default function BuyAirtime() {
         title={toast?.title}
         message={toast?.message}
         onDismiss={() => setToast(null)}
+      />
+
+      <PurchaseErrorModal
+        failure={purchaseFailure}
+        onDismiss={() => setPurchaseFailure(null)}
       />
 
       <GlassCard className="p-5 lg:p-6 space-y-1">

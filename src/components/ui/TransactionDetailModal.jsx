@@ -63,7 +63,10 @@ export default function TransactionDetailModal({ view, user, onClose }) {
 
   const showNetwork = Boolean(view.network);
   const showPlan = Boolean(view.plan);
-  const showPhone = Boolean(view.phone);
+  const purchaseHasRecipient =
+    view.category === "data" || view.category === "airtime_purchase";
+  const showPhone =
+    Boolean(view.phone) || (Boolean(user) && purchaseHasRecipient);
   const showProviderRef = Boolean(view.providerRef);
 
   return (
@@ -133,7 +136,12 @@ export default function TransactionDetailModal({ view, user, onClose }) {
               value={view.plan}
             />
           )}
-          {showPhone && <Row label="Recipient phone" value={view.phone} />}
+          {showPhone && (
+            <Row
+              label="Recipient phone"
+              value={view.phone || "Unavailable for this transaction"}
+            />
+          )}
           {view.category === "airtime_purchase" && view.faceValue != null && (
             <Row label="Airtime" value={formatNaira(view.faceValue)} />
           )}
