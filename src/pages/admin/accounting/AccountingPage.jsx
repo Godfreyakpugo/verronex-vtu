@@ -23,27 +23,50 @@ function formatNaira(amount) {
 }
 
 function formatDateForInput(date) {
-  return date.toISOString().split("T")[0];
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function getTodayLagos() {
-  const now = new Date();
-  const lagosOffset = 60;
-  const lagosTime = new Date(now.getTime() + lagosOffset * 60 * 1000);
-  return new Date(lagosTime.getFullYear(), lagosTime.getMonth(), lagosTime.getDate());
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Africa/Lagos",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+
+  // Keep date-only range arithmetic in UTC so it is not shifted by the
+  // browser's local timezone when converted to an input value.
+  return new Date(
+    Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day)),
+  );
+}
+
+function formatAccountingDay(day) {
+  return new Date(`${day}T00:00:00.000Z`).toLocaleDateString("en-NG", {
+    timeZone: "Africa/Lagos",
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 }
 
 export default function AccountingPage() {
   const [period, setPeriod] = useState("30d");
   const [customFrom, setCustomFrom] = useState(() => {
     const d = getTodayLagos();
-    d.setDate(d.getDate() - 29);
+    d.setUTCDate(d.getUTCDate() - 29);
     return formatDateForInput(d);
   });
   const [customTo, setCustomTo] = useState(() => formatDateForInput(getTodayLagos()));
 
   const [summary, setSummary] = useState({
     sales: 0,
+    cost: 0,
     profit: 0,
     transactions: 0,
     costKnown: 0,
@@ -62,17 +85,17 @@ export default function AccountingPage() {
         return { from: formatDateForInput(today), to: formatDateForInput(today) };
       case "yesterday": {
         const y = new Date(today);
-        y.setDate(y.getDate() - 1);
+        y.setUTCDate(y.getUTCDate() - 1);
         return { from: formatDateForInput(y), to: formatDateForInput(y) };
       }
       case "7d": {
         const f = new Date(today);
-        f.setDate(f.getDate() - 6);
+        f.setUTCDate(f.getUTCDate() - 6);
         return { from: formatDateForInput(f), to: formatDateForInput(to) };
       }
       case "30d": {
         const f = new Date(today);
-        f.setDate(f.getDate() - 29);
+        f.setUTCDate(f.getUTCDate() - 29);
         return { from: formatDateForInput(f), to: formatDateForInput(to) };
       }
       case "custom":
@@ -102,6 +125,8 @@ export default function AccountingPage() {
       const totals = rowsData.reduce(
         (acc, r) => ({
           sales: acc.sales + Number(r.sales || 0),
+          // Do not infer cost from sales minus profit: some rows have unknown cost.
+          cost: acc.cost + Number(r.cost || 0),
           profit: acc.profit + Number(r.profit || 0),
           transactions: acc.transactions + Number(r.successful_transactions || 0),
           // Profit is only computed over rows whose provider cost is known.
@@ -114,6 +139,7 @@ export default function AccountingPage() {
         }),
         {
           sales: 0,
+          cost: 0,
           profit: 0,
           transactions: 0,
           costKnown: 0,
@@ -156,6 +182,7 @@ export default function AccountingPage() {
   };
 
   const totalSales = summary.sales;
+  const totalCost = summary.cost;
   const totalProfit = summary.profit;
   const totalTransactions = summary.transactions;
   const totalCostUnknown = summary.costUnknown;
@@ -312,7 +339,7 @@ export default function AccountingPage() {
                 <th className="px-4 py-3">Date</th>
                 <th className="px-4 py-3 text-right">Successful Txns</th>
                 <th className="px-4 py-3 text-right">Sales</th>
-                <th className="px-4 py-3 text-right">Cost</th>
+                <th className="px-4 py-3 text-right">Known Cost</th>
                 <th className="px-4 py-3 text-right">Profit</th>
               </tr>
             </thead>
@@ -344,12 +371,7 @@ export default function AccountingPage() {
                 return rows.map((r) => (
                   <tr key={r.day} className="hover:bg-slate-50/50 transition-colors">
                     <td className="px-4 py-3 text-sm font-semibold text-slate-900">
-                      {new Date(r.day + "T00:00:00").toLocaleDateString("en-NG", {
-                        weekday: "short",
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })}
+                      {formatAccountingDay(r.day)}
                     </td>
                     <td className="px-4 py-3 text-right text-sm text-slate-700">
                       {Number(r.successful_transactions || 0).toLocaleString()}
@@ -377,7 +399,7 @@ export default function AccountingPage() {
                   {formatNaira(totalSales)}
                 </td>
                 <td className="px-4 py-3 text-right border-t border-slate-200 text-slate-600">
-                  {formatNaira(totalSales - totalProfit)}
+                  {formatNaira(totalCost)}
                 </td>
                 <td className="px-4 py-3 text-right border-t border-slate-200 text-emerald-700">
                   {formatNaira(totalProfit)}
